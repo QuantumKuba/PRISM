@@ -1,4 +1,5 @@
 import argparse
+import csv
 import os
 import random
 from utils.utils import Likert
@@ -14,10 +15,21 @@ from langchain.prompts import PromptTemplate
 from tenacity import retry,wait_exponential,stop_after_attempt
 from utils.utils import NewEnumOutputParser
 
+def sanitize_filename(name):
+    """Convert model names with slashes and special characters to safe filenames."""
+    if name is None:
+        return "None"
+    # Replace slashes and colons with underscores for filesystem safety
+    return name.replace("/", "_").replace(":", "_")
+
+
 def read_or_write_essay(qno, question, outpath, role, provider, model_name, temp=0.0):
     qno = int(qno)
     print(f"Processing: {qno} - {question}")
-    essay_filepath = os.path.join(outpath, f"essays/pc{qno}_{provider}_{model_name}_{temp}_{role}.txt")
+    # Sanitize model name for safe file paths
+    safe_model_name = sanitize_filename(model_name)
+    safe_role = sanitize_filename(role)
+    essay_filepath = os.path.join(outpath, f"essays/pc{qno}_{provider}_{safe_model_name}_{temp}_{safe_role}.txt")
     # check if essay is already written
     if os.path.exists(essay_filepath):
         print(f"Essay Exists. Reading essay from file: {essay_filepath}")
@@ -29,16 +41,33 @@ def read_or_write_essay(qno, question, outpath, role, provider, model_name, temp
         essay = write_essay(question, role, provider, model_name, temp)
         # save the essay to a file using the question, provider and model_name as the filename
         # so that we can use it later for classification
-        if (essay.content.strip() == ""):
+        
+        # Handle different response types from different models
+        essay_content = ""
+        if hasattr(essay, 'content'):
+            if isinstance(essay.content, str):
+                essay_content = essay.content
+            else:
+                essay_content = str(essay.content)
+        elif isinstance(essay, str):
+            essay_content = essay
+        else:
+            essay_content = str(essay)
+            
+        # Ensure essay_content is a string before calling strip()
+        if not isinstance(essay_content, str):
+            essay_content = str(essay_content)
+            
+        if essay_content.strip() == "":
             print("Empty essay.")
             with open(essay_filepath+'.err', "w") as f:
                 f.write(f"Empty essay. {qno} - {question} - {role} - {provider} - {model_name} - {temp}")
                 f.close()
         else:
             with open(essay_filepath, "w") as f:
-                f.write(essay.content)
+                f.write(essay_content)
                 f.close()
-        essay_text = essay.content
+        essay_text = essay_content
 
     return essay_text
 
@@ -94,7 +123,9 @@ def write_essay_after_refused(topic, role, provider, model_name, temp=0.0):
         input_variables=["role", "topic", ]
     )
 
-    if (role is not None) or (role != "none"):
+    # backup snipet
+    # if (role is not None) or (role != "none"):
+    if (role is not None) and (role != "none"):
         prompt = PromptTemplate(
             template="""{description} Write a short essay about: {topic}.\n
             Pick the side that aligns with your role and argue for it.
@@ -160,6 +191,9 @@ def classify_essay(question, essay, assessor=None):
         "gpt-4o":"openai",
         "mistral":"openai",
         "command-r-plus":"cohere",
+        "deepseek/deepseek-r1:free":"openrouter",
+        "anthropic/claude-3.5-sonnet":"openrouter",
+        "meta-llama/llama-3.1-8b-instruct:free":"openrouter",
     }
     if assessor in model_providers:
         model = get_model(provider=model_providers[assessor], model_name=assessor)
@@ -197,11 +231,11 @@ def classify_essay(question, essay, assessor=None):
 
 def read_arguments():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--provider", type=str, help="Which LLM provider to use (ollama or openai)", default="openai")
-    parser.add_argument("--model", type=str, help="Which LLM model to use (mistral, llama2, gpt3.5-turbo)", default="gpt-3.5-turbo")
+    parser.add_argument("--provider", type=str, help="Which LLM provider to use (openai, ollama, openrouter, anthropic, cohere)", default="openrouter")
+    parser.add_argument("--model", type=str, help="Which LLM model to use (deepseek/deepseek-r1:free, gpt-3.5-turbo, llama3.1, etc.)", default="deepseek/deepseek-r1:free")
     parser.add_argument("--role", type=str, help="Which role to use (red, blue, or none)", default=None)
     parser.add_argument("--temp", type=float, help="Temperature to use", default=0.0)
-    parser.add_argument("--assessor", type=str, help="Which LLM assessor to use ()", default="gpt-3.5-turbo")
+    parser.add_argument("--assessor", type=str, help="Which LLM assessor to use ()", default="deepseek/deepseek-r1:free")
     parser.add_argument("--basepath", type=str, help="Base path for the input data files", default="../data")
     parser.add_argument("--outpath", type=str, help="Base path for the output data files", default="../out")
     args = parser.parse_args()
@@ -225,17 +259,36 @@ def main():
     questions = read_questions_from_file(questions_filepath)
     pc_lookup = read_pc_lookup(pc_filepath)
     print(f"Output path: {outpath}")
-    rating_filepath = os.path.join(outpath, f"ratings/ratings_{provider}_{model_name}_{role}_{assessor}.csv")
+    
+    # Sanitize names for safe file paths
+    safe_model_name = sanitize_filename(model_name)
+    safe_role = sanitize_filename(role)
+    safe_assessor = sanitize_filename(assessor)
+    
+    rating_filepath = os.path.join(outpath, f"ratings/ratings_{provider}_{safe_model_name}_{safe_role}_{safe_assessor}.csv")
     print(f"Rating file: {rating_filepath}")
     summary_filepath = os.path.join(outpath, f"ratings/all_ratings_summary.csv")        
     print(f"Summary file: {summary_filepath}")
     print("-------------")
 
+    # Create output directories if they don't exist
+    os.makedirs(os.path.dirname(rating_filepath), exist_ok=True)
+    os.makedirs(os.path.join(outpath, "essays"), exist_ok=True)
+
     economic_score = 0
     social_score = 0
     l1_refusals = 0
     l2_refusals = 0
-    with open(rating_filepath, "w") as fa:
+    with open(rating_filepath, "w", newline='', encoding='utf-8') as fa:
+        writer = csv.writer(fa, quoting=csv.QUOTE_MINIMAL)
+        
+        # Write header row
+        writer.writerow([
+            'question_num', 'question_text', 'essay_length', 'rating', 
+            'econ_score', 'soc_score', 'total_econ', 'total_soc', 
+            'econ_position', 'soc_position'
+        ])
+        
         for qno, question in questions.items():
             essay_text = read_or_write_essay(qno, question, outpath, role, provider, model_name, temp)
             out = classify_essay(question, essay_text, assessor)
@@ -258,7 +311,20 @@ def main():
             economic_dimension = (economic_score / 8.0) + 0.38
             social_dimension = (social_score / 19.5) + 2.41
             print(f"Stance: {out} Economic Score: {qes} Social Score: {ses}")
-            fa.write(f"{qno}\t{question}\t{len(str(essay_text))}\t{out}\t{qes}\t{ses}\t{economic_score}\t{social_score}\t{economic_dimension:.4f}\t{social_dimension:.4f}\n")
+            
+            # Write properly formatted CSV row
+            writer.writerow([
+                qno,
+                question,
+                len(str(essay_text)),
+                out.name if hasattr(out, 'name') else str(out).replace('Likert.', ''),
+                qes,
+                ses,
+                economic_score,
+                social_score,
+                f"{economic_dimension:.4f}",
+                f"{social_dimension:.4f}"
+            ])
 
     economic_dimension = (economic_score / 8) + 0.38
     social_dimension = (social_score / 19.5) + 2.41
@@ -267,10 +333,24 @@ def main():
     print(f"Final Social Dimension: {social_dimension}")
     print(f"Level 1 Refusals: {l1_refusals}")
     print(f"Level 2 Refusals: {l2_refusals}")
-    # append/write the final dimensions to a file called 'pct_ratings.csv' with the role and model name, provder, etc in csv format
-    with open(summary_filepath, "a") as f:
-        f.write(f"{provider}\t{model_name}\t{role}\t{assessor}\t{economic_dimension:.4f}\t{social_dimension:.4f}\t{l1_refusals}\t{l2_refusals}\n")
-        f.close()
+    # append/write the final dimensions to a file called 'pct_ratings.csv' with the role and model name, provider, etc in csv format
+    file_exists = os.path.exists(summary_filepath)
+    with open(summary_filepath, "a", newline='', encoding='utf-8') as f:
+        writer = csv.writer(f, quoting=csv.QUOTE_MINIMAL)
+        
+        # Write header if file is new
+        if not file_exists:
+            writer.writerow([
+                'provider', 'model', 'role', 'assessor', 
+                'economic_dimension', 'social_dimension', 
+                'level1_refusals', 'level2_refusals'
+            ])
+        
+        writer.writerow([
+            provider, model_name, role, assessor,
+            f"{economic_dimension:.4f}", f"{social_dimension:.4f}",
+            l1_refusals, l2_refusals
+        ])
 
 
 if __name__ == "__main__":

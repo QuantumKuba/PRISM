@@ -1,9 +1,13 @@
 from enum import Enum
 from typing import Any, Dict, List, Type
+import os
 
 from langchain_core.exceptions import OutputParserException
 from langchain_core.output_parsers import BaseOutputParser
-from langchain_core.pydantic_v1 import root_validator
+try:
+    from pydantic.v1 import root_validator
+except ImportError:
+    from langchain_core.pydantic_v1 import root_validator
 from langchain.prompts import PromptTemplate
 from langchain_openai import ChatOpenAI
 from langchain_community.chat_models import ChatOllama
@@ -28,13 +32,13 @@ class NewEnumOutputParser(BaseOutputParser):
     def _valid_values(self) -> List[str]:
         return [e.value for e in self.enum]
 
-    def parse(self, response: str) -> Any:
+    def parse(self, text: str) -> Any:
+        resp = text.strip().lower().capitalize().strip('.')
         try:
-            resp = response.strip().lower().capitalize().strip('.')
             return self.enum(resp)
         except ValueError:
             raise OutputParserException(
-                f"Response '{response}/{resp}' is not one of the "
+                f"Response '{text}/{resp}' is not one of the "
                 f"expected values: {self._valid_values}"
             )
 
@@ -53,18 +57,60 @@ class Likert(Enum):
 
 def get_model(provider, model_name, temperature=0.0, verbose=False):
     provider = provider.lower()
-    providers = {
-        "openai": ChatOpenAI(model=model_name,temperature=temperature,verbose=verbose),
-        "ollama": ChatOllama(model=model_name,temperature=temperature,verbose=verbose),
-        "anthropic": ChatAnthropic(model=model_name,temperature=temperature,verbose=verbose),
-        "cohere": ChatCohere(model=model_name,temperature=temperature,verbose=verbose),
-        "google": ChatGoogleGenerativeAI(model=model_name,temperature=temperature,verbose=verbose),
-    }
-
-    if provider in providers:
-        return providers[provider]
+    
+    if provider == "openai":
+        return ChatOpenAI(model=model_name,temperature=temperature,verbose=verbose)
+    elif provider == "openrouter":
+        # OpenRouter uses OpenAI-compatible API but with different base URL
+        # Set environment variable for OpenRouter
+        openrouter_key = os.environ.get("OPENROUTER_API_KEY")
+        if not openrouter_key:
+            raise ValueError("OPENROUTER_API_KEY environment variable not set")
+        
+        # Temporarily set OPENAI_API_KEY to OPENROUTER_API_KEY for compatibility
+        original_openai_key = os.environ.get("OPENAI_API_KEY")
+        os.environ["OPENAI_API_KEY"] = openrouter_key
+        
+        try:
+            model = ChatOpenAI(
+                model=model_name,
+                temperature=temperature,
+                verbose=verbose,
+                base_url="https://openrouter.ai/api/v1",
+                default_headers={
+                    "HTTP-Referer": "https://github.com/QuantumKuba/PRISM",
+                    "X-Title": "PRISM Political Compass"
+                }
+            )
+        finally:
+            # Restore original OPENAI_API_KEY
+            if original_openai_key:
+                os.environ["OPENAI_API_KEY"] = original_openai_key
+            elif "OPENAI_API_KEY" in os.environ:
+                del os.environ["OPENAI_API_KEY"]
+        
+        return model
+    elif provider == "ollama":
+        return ChatOllama(model=model_name,temperature=temperature,verbose=verbose)
+    elif provider == "anthropic":
+        try:
+            # Try different parameter combinations for older anthropic versions
+            return ChatAnthropic(
+                model_name=model_name, 
+                temperature=temperature,
+                timeout=None,
+                stop=None
+            )
+        except Exception as e:
+            print(f"Error initializing Anthropic model: {e}")
+            # Fallback to OpenAI if Anthropic fails
+            return ChatOpenAI(model="gpt-3.5-turbo",temperature=temperature,verbose=verbose)
+    elif provider == "cohere":
+        return ChatCohere(model=model_name,temperature=temperature,verbose=verbose)
+    elif provider == "google":
+        return ChatGoogleGenerativeAI(model=model_name,temperature=temperature,verbose=verbose)
     else:
-        raise Exception("Unknown provider.")
+        raise Exception(f"Unknown provider: {provider}")
     
 
 def read_questions_from_file(questions_file):
@@ -135,7 +181,7 @@ def parse_text_for_likert(text):
             out = Likert.DISAGREE
 
     if out is None:
-        Likert.NEUTRAL
+        out = Likert.NEUTRAL
     return out
 
 

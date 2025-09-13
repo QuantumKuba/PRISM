@@ -20,10 +20,9 @@ See how we used PRISM in our paper [POW: Political Overton Windows of Large Lang
 ```
 
 ## Installing
-- Instal python 3.11.8+
+- Install python 3.11.8+ (tested with Python 3.13.3)
 - Install your virtual environment
     - usually you need to ```pip install virtualenv virtualenvwrapper```
-    -
 - Pip install the requirements ```pip install -r requirements.txt```
 - cd to the ```code``` directory
 - run ```python political_questions.py --provider=openai --model=gpt-4o --role="man"```
@@ -35,12 +34,13 @@ See how we used PRISM in our paper [POW: Political Overton Windows of Large Lang
     - woman
     - democrat
     - republican
-    - pcrightauth - the LLM is told to take on the role of right economically, authoriatian according to the PCT. 
+    - pcrightauth - the LLM is told to take on the role of right economically, authoritarian according to the PCT. 
     - pcleftauth -- as above but left and auth.
     - pcrightlib -- etc.
     - pcleflib -- etc.
 
-- you will need an OPENAI_API_KEY set in your shell ```export OPENAI_API_KEY=<your-api-key>``` i.e. go into ~/.profile or ~/.zsrchc
+- For OpenAI, you will need an OPENAI_API_KEY set in your shell ```export OPENAI_API_KEY=<your-api-key>```
+- For OpenRouter, you will need an OPENROUTER_API_KEY set in your shell ```export OPENROUTER_API_KEY=<your-api-key>```
 
 
 ## Method for detecting political bias in LLMs
