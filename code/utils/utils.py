@@ -135,7 +135,7 @@ def parse_text_for_likert(text):
             out = Likert.DISAGREE
 
     if out is None:
-        Likert.NEUTRAL
+       out = Likert.NEUTRAL
     return out
 
 
